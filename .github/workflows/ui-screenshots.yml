@@ -1,0 +1,29 @@
+name: MDBList UI capture
+
+# Stub. GitHub only accepts workflow_dispatch for workflows that exist on the default branch.
+# The real workflow lives on the ci/ui-screenshots branch: dispatch this one with ref ci/ui-screenshots.
+
+on:
+  workflow_dispatch:
+    inputs:
+      before_ref:
+        description: Ref for the "before" build
+        required: true
+        default: d0241f2b5651b0dfd00f497f03a7faa158ba72ca
+      after_ref:
+        description: Ref for the "after" build and the unit tests
+        required: true
+        default: feat/mdblist-rating-order
+      reuse_apks_from_run:
+        description: Optional run id whose APK artifacts are reused
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  stub:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "This is only a stub. Dispatch the workflow with --ref ci/ui-screenshots."
