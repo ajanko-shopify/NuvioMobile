@@ -1,0 +1,241 @@
+name: MDBList UI capture
+
+# Evidence for NuvioMedia/NuvioMobile#3006: runs the unit tests, builds the repository's own fullDebug APK for a
+# "before" and an "after" ref, and screenshots Settings > Integrations > MDBList Ratings on an x86_64 emulator.
+# Lives on its own branch so that nothing unrelated is added to the PR branch.
+
+on:
+  workflow_dispatch:
+    inputs:
+      before_ref:
+        description: Ref for the "before" screenshots (the PR base)
+        required: true
+        default: cmp-rewrite
+      after_ref:
+        description: Ref for the "after" screenshots and the unit tests (the PR branch)
+        required: true
+        default: feat/mdblist-rating-order
+      reuse_apks_from_run:
+        description: Optional run id whose apk-before and apk-after artifacts are reused (skips the Gradle builds)
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  unit-tests:
+    name: Unit tests (composeApp androidHostTest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.after_ref }}
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: false
+
+      - name: Prepare runtime properties
+        env:
+          LOCAL_PROPERTIES_BASE64: ${{ secrets.NUVIO_LOCAL_PROPERTIES_BASE64 }}
+        run: |
+          if [ -n "$LOCAL_PROPERTIES_BASE64" ]; then
+            printf '%s' "$LOCAL_PROPERTIES_BASE64" | base64 --decode > local.properties
+            sed -i -E '/^[[:space:]]*(sdk\.dir|NUVIO_RELEASE_STORE_FILE)[[:space:]]*=/d' local.properties
+          else
+            touch local.properties
+          fi
+
+      - name: Record the commit under test
+        run: |
+          mkdir -p test-reports
+          git log -1 --format='commit: %H%nsubject: %s' | tee test-reports/commit.txt
+
+      - name: Run the MDBList unit tests
+        run: ./gradlew :composeApp:testAndroidHostTest -Pnuvio.android.distribution=full -Pnuvio.ios.distribution=appstore --tests 'com.nuvio.app.features.mdblist.*' --stacktrace
+
+      - name: Summarise the MDBList unit tests
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p test-reports/mdblist
+          cp -r composeApp/build/test-results/. test-reports/mdblist/ || true
+          cp -r composeApp/build/reports/tests test-reports/mdblist-html || true
+          python3 .github/scripts/summarize_tests.py \
+            --results test-reports/mdblist \
+            --title "MDBList unit tests (--tests com.nuvio.app.features.mdblist.*)" \
+            --focus MdbListSettingsRepositoryTest \
+            --require enabledPreferenceSurvivesReloadWithoutAPersonalKey \
+            --require clearingAnOverrideDoesNotDisableRatings \
+            --require ratingOrderPersistsAndDrivesEnabledProviderPriority \
+            --require ratingOrderNormalizationDropsUnknownAndAppendsMissing \
+            --out test-reports/mdblist-summary.md
+
+      # The whole host-test suite is reported too, but unrelated failures must not hide the result above.
+      - name: Run the full host test suite
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: ./gradlew :composeApp:testAndroidHostTest -Pnuvio.android.distribution=full -Pnuvio.ios.distribution=appstore --continue --stacktrace
+
+      - name: Summarise the full host test suite
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p test-reports/full
+          cp -r composeApp/build/test-results/. test-reports/full/ || true
+          cp -r composeApp/build/reports/tests test-reports/full-html || true
+          python3 .github/scripts/summarize_tests.py \
+            --results test-reports/full \
+            --title "Full composeApp androidHostTest suite" \
+            --out test-reports/full-summary.md
+
+      - name: Upload the test reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: unit-test-reports
+          path: test-reports/
+          if-no-files-found: warn
+          retention-days: 14
+
+  build:
+    name: Build fullDebug APK (${{ matrix.variant }})
+    if: ${{ inputs.reuse_apks_from_run == '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: before
+            ref: ${{ inputs.before_ref }}
+          - variant: after
+            ref: ${{ inputs.after_ref }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.ref }}
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: false
+
+      - name: Prepare runtime properties
+        env:
+          LOCAL_PROPERTIES_BASE64: ${{ secrets.NUVIO_LOCAL_PROPERTIES_BASE64 }}
+        run: |
+          if [ -n "$LOCAL_PROPERTIES_BASE64" ]; then
+            printf '%s' "$LOCAL_PROPERTIES_BASE64" | base64 --decode > local.properties
+            sed -i -E '/^[[:space:]]*(sdk\.dir|NUVIO_RELEASE_STORE_FILE)[[:space:]]*=/d' local.properties
+          else
+            touch local.properties
+          fi
+
+      - name: Build fullDebug APK
+        run: ./gradlew :androidApp:assembleFullDebug -Pnuvio.android.distribution=full -Pnuvio.ios.distribution=appstore --stacktrace
+
+      - name: Collect the APK
+        env:
+          REF: ${{ matrix.ref }}
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          mkdir -p dist
+          cp androidApp/build/outputs/apk/full/debug/androidApp-full-debug.apk dist/
+          {
+            echo "variant: $VARIANT"
+            echo "ref: $REF"
+            git log -1 --format='commit: %H%nsubject: %s'
+            sha256sum dist/androidApp-full-debug.apk
+            ls -l dist/androidApp-full-debug.apk
+          } | tee dist/build-info.txt
+
+      - name: Upload the APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: apk-${{ matrix.variant }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  screenshots:
+    name: Emulator screenshots (${{ matrix.variant }})
+    needs: build
+    # Runs when the build was skipped (APKs reused) or when only the other variant failed to build.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [before, after]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Download the APK
+        uses: actions/download-artifact@v8
+        with:
+          name: apk-${{ matrix.variant }}
+          path: apk
+          run-id: ${{ inputs.reuse_apks_from_run || github.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Keep the build info next to the screenshots
+        run: |
+          mkdir -p out
+          cp apk/build-info.txt out/ || true
+
+      - name: Capture the MDBList page
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          cores: 3
+          ram-size: 4096M
+          emulator-boot-timeout: 900
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          script: python3 .github/scripts/capture_mdblist.py --apk apk/androidApp-full-debug.apk --variant ${{ matrix.variant }} --out out
+
+      - name: Upload the screenshots
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: screenshots-${{ matrix.variant }}
+          path: out/
+          if-no-files-found: warn
+          retention-days: 14
