@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       before_ref:
-        description: Ref for the "before" screenshots (the PR base)
+        description: Ref for the "before" screenshots (default is the PR base, the tip of cmp-rewrite when the PR was opened)
         required: true
-        default: cmp-rewrite
+        default: d0241f2b5651b0dfd00f497f03a7faa158ba72ca
       after_ref:
         description: Ref for the "after" screenshots and the unit tests (the PR branch)
         required: true
